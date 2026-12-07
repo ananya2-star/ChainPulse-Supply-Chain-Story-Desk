@@ -1,0 +1,6 @@
+{
+  "name": "ChainPulse – Supply Chain Story Desk",
+  "description": "A clean, data-driven supply chain management dashboard for uploading CSV and Excel operational datasets, tracking OTIF and inventory KPIs, surfacing alerts, and generating Context-Insight-Action stories.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
