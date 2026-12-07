@@ -9,6 +9,8 @@ import {
   AlertCircle,
   CircleDashed,
   ArrowRight,
+  LogIn,
+  User as UserIcon,
 } from 'lucide-react';
 import { DatasetKind, UploadedFileMeta } from '../types/supplyChain';
 import { downloadBlankTemplate, downloadMasterExcelTemplate } from '../utils/export';
@@ -27,6 +29,9 @@ interface UploadDeskProps {
   hasAnyData: boolean;
   hasPoTransportFields: boolean;
   uploadError: string | null;
+  userEmail: string | null;
+  onSignIn: () => void;
+  onOpenAccount: () => void;
 }
 
 export const UploadDesk: React.FC<UploadDeskProps> = ({
@@ -43,6 +48,9 @@ export const UploadDesk: React.FC<UploadDeskProps> = ({
   hasAnyData,
   hasPoTransportFields,
   uploadError,
+  userEmail,
+  onSignIn,
+  onOpenAccount,
 }) => {
   const [isDraggingMaster, setIsDraggingMaster] = useState(false);
   const [loadingTarget, setLoadingTarget] = useState<string | null>(null);
@@ -129,6 +137,26 @@ export const UploadDesk: React.FC<UploadDeskProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {userEmail ? (
+            <button
+              type="button"
+              onClick={onOpenAccount}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <UserIcon className="w-3.5 h-3.5 text-teal-700" />
+              <span>Account ({userEmail})</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onSignIn}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <LogIn className="w-3.5 h-3.5" />
+              <span>Sign In (Optional)</span>
+            </button>
+          )}
+
           {hasAnyData && onGoToDashboard && (
             <button
               type="button"

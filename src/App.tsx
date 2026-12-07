@@ -8,7 +8,11 @@ import {
   Download,
   Menu,
   X,
+  LogIn,
+  User as UserIcon,
 } from 'lucide-react';
+import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
+import { auth, googleAuthProvider } from './lib/firebase';
 import {
   AlertThresholds,
   DatasetKind,
@@ -46,6 +50,7 @@ import { AlertsPanel } from './components/AlertsPanel';
 import { InsightsStoryDesk } from './components/InsightsStoryDesk';
 import { DataExplorer } from './components/DataExplorer';
 import { ExportModal } from './components/ExportModal';
+import { AccountDetails, AccountDetailsModal } from './components/AccountDetailsModal';
 
 type NavView = 'overview' | 'insights' | 'alerts' | 'explorer' | 'upload';
 
@@ -93,23 +98,71 @@ export default function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [accountDetails, setAccountDetails] = useState<AccountDetails | null>(null);
+  const [isLoadingAccount, setIsLoadingAccount] = useState(false);
+  const [showAccountModal, setShowAccountModal] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
   const hasAnyData = Boolean(
     poFile || inventoryFile || shipmentFile || otherFiles.length > 0
   );
 
-  // Load saved workspace datasets on startup without login
+  const getAuthHeaders = async (userOverride?: User | null): Promise<Record<string, string>> => {
+    const activeUser = userOverride !== undefined ? userOverride : auth.currentUser;
+    if (!activeUser) return {};
+    try {
+      const token = await activeUser.getIdToken();
+      return { Authorization: `Bearer ${token}` };
+    } catch {
+      return {};
+    }
+  };
+
+  const fetchAccountDetails = async (userOverride?: User | null) => {
+    const activeUser = userOverride !== undefined ? userOverride : auth.currentUser;
+    if (!activeUser) {
+      setAccountDetails(null);
+      return;
+    }
+    setIsLoadingAccount(true);
+    try {
+      const headers = await getAuthHeaders(activeUser);
+      const res = await fetch('/api/account', { headers });
+      if (res.ok) {
+        const data = (await res.json()) as { account?: AccountDetails };
+        if (data.account) {
+          setAccountDetails(data.account);
+        }
+      }
+    } catch {
+      // Non-fatal
+    } finally {
+      setIsLoadingAccount(false);
+    }
+  };
+
+  // Load workspace datasets on startup and whenever auth state changes (optional login)
   useEffect(() => {
     let active = true;
-    (async () => {
-      try {
-        const dsRes = await fetch('/api/datasets');
-        if (!active || !dsRes.ok) return;
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      if (!active) return;
+      setCurrentUser(user);
+      setAuthError(null);
 
-        const dsData = (await dsRes.json()) as { datasets?: SavedDatasetApiRow[] };
-        const saved = dsData.datasets || [];
-        if (saved.length > 0) {
-          let loadedAny = false;
-          const loadedOthers: UploadedFileMeta[] = [];
+      try {
+        const headers = await getAuthHeaders(user);
+        const dsRes = await fetch('/api/datasets', { headers });
+        if (!active) return;
+
+        if (dsRes.ok) {
+          const dsData = (await dsRes.json()) as { datasets?: SavedDatasetApiRow[] };
+          const saved = dsData.datasets || [];
+
+          let nextPo: UploadedFileMeta | null = null;
+          let nextInv: UploadedFileMeta | null = null;
+          let nextShip: UploadedFileMeta | null = null;
+          const nextOthers: UploadedFileMeta[] = [];
 
           for (const row of saved) {
             const meta: UploadedFileMeta = {
@@ -124,43 +177,70 @@ export default function App() {
               rawRows: row.rawRows,
               mapping: row.mapping,
             };
-            if (row.kind === 'purchase_orders') {
-              setPoFile((prev) => prev ?? meta);
-              loadedAny = true;
-            } else if (row.kind === 'inventory') {
-              setInventoryFile((prev) => prev ?? meta);
-              loadedAny = true;
-            } else if (row.kind === 'shipments') {
-              setShipmentFile((prev) => prev ?? meta);
-              loadedAny = true;
-            } else {
-              loadedOthers.push(meta);
-              loadedAny = true;
-            }
+            if (row.kind === 'purchase_orders') nextPo = meta;
+            else if (row.kind === 'inventory') nextInv = meta;
+            else if (row.kind === 'shipments') nextShip = meta;
+            else nextOthers.push(meta);
           }
 
-          if (loadedOthers.length > 0) {
-            setOtherFiles((prev) => (prev.length > 0 ? prev : loadedOthers));
-          }
-          if (loadedAny) {
+          setPoFile(nextPo);
+          setInventoryFile(nextInv);
+          setShipmentFile(nextShip);
+          setOtherFiles(nextOthers);
+          setFilters(INITIAL_FILTERS);
+
+          if (saved.length > 0) {
             setActiveView((prev) => (prev === 'upload' ? 'overview' : prev));
+          } else {
+            setActiveView('upload');
           }
+        }
+
+        if (user) {
+          await fetchAccountDetails(user);
+        } else {
+          setAccountDetails(null);
         }
       } catch {
         // Proceed smoothly with local session state if backend DB is unavailable
       }
-    })();
+    });
 
     return () => {
       active = false;
+      unsubscribe();
     };
   }, []);
 
+  const handleSignIn = async () => {
+    setAuthError(null);
+    try {
+      await signInWithPopup(auth, googleAuthProvider);
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return;
+      }
+      setAuthError(
+        err instanceof Error ? err.message : 'Unable to sign in right now. Please try again.'
+      );
+    }
+  };
+
+  const handleSignOut = async () => {
+    setShowAccountModal(false);
+    await signOut(auth);
+  };
+
   const persistDataset = async (meta: UploadedFileMeta) => {
     try {
+      const authHeaders = await getAuthHeaders();
       await fetch('/api/datasets', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...authHeaders,
+        },
         body: JSON.stringify({
           clientKey: meta.id,
           kind: meta.kind,
@@ -173,6 +253,9 @@ export default function App() {
           rowCount: meta.rowCount,
         }),
       });
+      if (auth.currentUser) {
+        await fetchAccountDetails(auth.currentUser);
+      }
     } catch {
       // Non-fatal
     }
@@ -180,10 +263,15 @@ export default function App() {
 
   const deletePersistedDataset = async (kind: DatasetKind, clientKey?: string) => {
     try {
+      const authHeaders = await getAuthHeaders();
       const query = clientKey ? `?clientKey=${encodeURIComponent(clientKey)}` : '';
       await fetch(`/api/datasets/${encodeURIComponent(kind)}${query}`, {
         method: 'DELETE',
+        headers: authHeaders,
       });
+      if (auth.currentUser) {
+        await fetchAccountDetails(auth.currentUser);
+      }
     } catch {
       // Non-fatal
     }
@@ -617,11 +705,52 @@ export default function App() {
                 <span>Export Report</span>
               </button>
             )}
+
+            {currentUser ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAccountModal(true);
+                  fetchAccountDetails(currentUser);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer max-w-[180px]"
+              >
+                <UserIcon className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                <span className="truncate">
+                  {currentUser.displayName || currentUser.email || 'Account'}
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleSignIn}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                <span>Sign In</span>
+              </button>
+            )}
           </div>
         </header>
 
         {/* Viewport Body */}
         <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 space-y-6 max-w-[1400px] w-full mx-auto">
+          {authError && (
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-3 px-4 py-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800"
+            >
+              <span>{authError}</span>
+              <button
+                type="button"
+                onClick={() => setAuthError(null)}
+                className="text-red-700 hover:text-red-900 font-medium cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
           {!hasAnyData || activeView === 'upload' ? (
             <UploadDesk
               poFile={poFile}
@@ -637,6 +766,12 @@ export default function App() {
               hasAnyData={hasAnyData}
               hasPoTransportFields={hasPoTransportFields}
               uploadError={uploadError}
+              userEmail={currentUser?.email || null}
+              onSignIn={handleSignIn}
+              onOpenAccount={() => {
+                setShowAccountModal(true);
+                fetchAccountDetails(currentUser);
+              }}
             />
           ) : (
             <>
@@ -757,6 +892,21 @@ export default function App() {
           insights={insights}
           invAlerts={inventoryAlerts}
           hasPO={Boolean(poFile)}
+        />
+      )}
+
+      {/* Account Details Modal */}
+      {showAccountModal && currentUser && (
+        <AccountDetailsModal
+          onClose={() => setShowAccountModal(false)}
+          account={accountDetails}
+          fallbackName={currentUser.displayName || ''}
+          fallbackEmail={currentUser.email || ''}
+          fallbackUid={currentUser.uid}
+          fallbackPicture={currentUser.photoURL || ''}
+          isLoading={isLoadingAccount}
+          onRefresh={() => fetchAccountDetails(currentUser)}
+          onSignOut={handleSignOut}
         />
       )}
     </div>

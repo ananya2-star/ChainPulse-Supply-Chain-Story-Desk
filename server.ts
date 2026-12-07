@@ -5,9 +5,11 @@ import { fileURLToPath } from 'url';
 import {
   deleteUserDataset,
   getOrCreateUser,
+  getUserDatasetSummaries,
   getUserDatasets,
   upsertUserDataset,
 } from './src/db/users.ts';
+import { AuthRequest, optionalAuth, requireAuth } from './src/middleware/auth.ts';
 
 dotenv.config();
 
@@ -19,14 +21,40 @@ const PORT = 3000;
 
 app.use(express.json({ limit: '25mb' }));
 
-async function getWorkspaceUser() {
+async function resolveTargetUser(req: AuthRequest) {
+  if (req.dbUser) {
+    return req.dbUser;
+  }
   return getOrCreateUser('default_workspace', 'workspace@chainpulse.local');
 }
 
-// Workspace Dataset Persistence Routes (no login required)
-app.get('/api/datasets', async (_req, res) => {
+// Authenticated user profile & saved dataset details
+app.get('/api/account', requireAuth, async (req: AuthRequest, res) => {
   try {
-    const workspace = await getWorkspaceUser();
+    if (!req.dbUser || !req.user) {
+      return res.status(401).json({ error: 'Authentication required.' });
+    }
+    const datasetSummaries = await getUserDatasetSummaries(req.dbUser.id);
+    res.json({
+      account: {
+        uid: req.dbUser.uid,
+        email: req.dbUser.email || req.user.email || '',
+        name: typeof req.user.name === 'string' ? req.user.name : '',
+        picture: typeof req.user.picture === 'string' ? req.user.picture : '',
+        datasets: datasetSummaries,
+      },
+    });
+  } catch (error) {
+    res.status(500).json({
+      error: error instanceof Error ? error.message : 'Failed to load account details.',
+    });
+  }
+});
+
+// Workspace Dataset Persistence Routes (supports both signed-in user and no-login guest workspace)
+app.get('/api/datasets', optionalAuth, async (req: AuthRequest, res) => {
+  try {
+    const workspace = await resolveTargetUser(req);
     const rows = await getUserDatasets(workspace.id);
     res.json({ datasets: rows });
   } catch (error) {
@@ -36,7 +64,7 @@ app.get('/api/datasets', async (_req, res) => {
   }
 });
 
-app.post('/api/datasets', async (req, res) => {
+app.post('/api/datasets', optionalAuth, async (req: AuthRequest, res) => {
   try {
     const {
       clientKey,
@@ -63,7 +91,7 @@ app.post('/api/datasets', async (req, res) => {
       return res.status(400).json({ error: 'Invalid dataset payload.' });
     }
 
-    const workspace = await getWorkspaceUser();
+    const workspace = await resolveTargetUser(req);
     const saved = await upsertUserDataset({
       userId: workspace.id,
       clientKey,
@@ -85,7 +113,7 @@ app.post('/api/datasets', async (req, res) => {
   }
 });
 
-app.delete('/api/datasets/:kind', async (req, res) => {
+app.delete('/api/datasets/:kind', optionalAuth, async (req: AuthRequest, res) => {
   try {
     const kind = String(req.params.kind || '');
     const clientKey =
@@ -95,7 +123,7 @@ app.delete('/api/datasets/:kind', async (req, res) => {
       return res.status(400).json({ error: 'Invalid dataset category.' });
     }
 
-    const workspace = await getWorkspaceUser();
+    const workspace = await resolveTargetUser(req);
     await deleteUserDataset(workspace.id, kind, clientKey);
     res.json({ ok: true });
   } catch (error) {

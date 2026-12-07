@@ -32,6 +32,27 @@ export async function getUserDatasets(userId: number) {
   }
 }
 
+export async function getUserDatasetSummaries(userId: number) {
+  try {
+    return await db
+      .select({
+        id: datasets.id,
+        clientKey: datasets.clientKey,
+        kind: datasets.kind,
+        fileName: datasets.fileName,
+        sheetName: datasets.sheetName,
+        rowCount: datasets.rowCount,
+        updatedAt: datasets.updatedAt,
+      })
+      .from(datasets)
+      .where(eq(datasets.userId, userId))
+      .orderBy(desc(datasets.updatedAt));
+  } catch (error) {
+    console.error('Database query failed in getUserDatasetSummaries:', error);
+    throw new Error('Unable to load account dataset summaries.', { cause: error });
+  }
+}
+
 export interface SaveDatasetInput {
   userId: number;
   clientKey: string;

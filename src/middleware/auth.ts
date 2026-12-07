@@ -40,25 +40,30 @@ export const requireAuth = async (
 
 export const optionalAuth = async (
   req: AuthRequest,
-  _res: Response,
+  res: Response,
   next: NextFunction
 ) => {
   const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+  if (!authHeader) {
     return next();
+  }
+
+  if (!authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({ error: 'Invalid authorization header format.' });
   }
 
   const token = authHeader.slice('Bearer '.length).trim();
   if (!token) {
-    return next();
+    return res.status(401).json({ error: 'Authentication token is empty.' });
   }
 
   try {
     const decoded = await adminAuth.verifyIdToken(token);
     req.user = decoded;
     req.dbUser = await getOrCreateUser(decoded.uid, decoded.email || '');
-  } catch {
-    // Proceed unauthenticated if token is invalid/expired
+    next();
+  } catch (error) {
+    console.error('Error verifying optional Firebase ID token:', error);
+    return res.status(401).json({ error: 'Invalid or expired authentication token.' });
   }
-  next();
 };
