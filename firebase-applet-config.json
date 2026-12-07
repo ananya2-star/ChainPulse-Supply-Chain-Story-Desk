@@ -3,6 +3,7 @@
   "appId": "1:911082023378:web:05abb73bcfaf0fb616800b",
   "apiKey": "AIzaSyDBtnj2bgSDW2MSdGzL817D4ox-gLGMBVs",
   "authDomain": "alert-dreamer-jsmzh.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-chainpulsesupply-3963aeeb-4a0d-4c74-b9de-66603096bab8",
   "storageBucket": "alert-dreamer-jsmzh.firebasestorage.app",
   "messagingSenderId": "911082023378",
   "measurementId": "",

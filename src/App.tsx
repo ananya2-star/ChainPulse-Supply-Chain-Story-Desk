@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { ComponentType } from 'react';
 import {
   LayoutDashboard,
   BookOpen,
@@ -13,6 +14,13 @@ import {
 } from 'lucide-react';
 import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
 import { auth, googleAuthProvider } from './lib/firebase';
+import {
+  deleteDatasetSummaryFromFirestore,
+  ensureUserProfile,
+  saveAlertPreferences,
+  subscribeAlertPreferences,
+  syncDatasetSummaryToFirestore,
+} from './lib/firestoreSync';
 import {
   AlertThresholds,
   DatasetKind,
@@ -99,10 +107,12 @@ export default function App() {
   const [uploadError, setUploadError] = useState<string | null>(null);
 
   const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
   const [accountDetails, setAccountDetails] = useState<AccountDetails | null>(null);
   const [isLoadingAccount, setIsLoadingAccount] = useState(false);
   const [showAccountModal, setShowAccountModal] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const lastSyncedThresholdsRef = useRef<string>(JSON.stringify(DEFAULT_THRESHOLDS));
 
   const hasAnyData = Boolean(
     poFile || inventoryFile || shipmentFile || otherFiles.length > 0
@@ -148,9 +158,17 @@ export default function App() {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       if (!active) return;
       setCurrentUser(user);
+      setAuthReady(true);
       setAuthError(null);
 
       try {
+        if (user) {
+          await ensureUserProfile(user);
+        } else {
+          lastSyncedThresholdsRef.current = JSON.stringify(DEFAULT_THRESHOLDS);
+          setThresholds(DEFAULT_THRESHOLDS);
+        }
+
         const headers = await getAuthHeaders(user);
         const dsRes = await fetch('/api/datasets', { headers });
         if (!active) return;
@@ -181,6 +199,10 @@ export default function App() {
             else if (row.kind === 'inventory') nextInv = meta;
             else if (row.kind === 'shipments') nextShip = meta;
             else nextOthers.push(meta);
+
+            if (user) {
+              await syncDatasetSummaryToFirestore(user, meta);
+            }
           }
 
           setPoFile(nextPo);
@@ -211,6 +233,33 @@ export default function App() {
       unsubscribe();
     };
   }, []);
+
+  // Subscribe to SLA alert preferences in Firestore only when auth is ready and user is signed in
+  const currentUid = currentUser?.uid ?? null;
+  useEffect(() => {
+    if (!authReady || !currentUid) return;
+    const unsubscribe = subscribeAlertPreferences(currentUid, (remoteThresholds) => {
+      lastSyncedThresholdsRef.current = JSON.stringify(remoteThresholds);
+      setThresholds(remoteThresholds);
+    });
+    return unsubscribe;
+  }, [authReady, currentUid]);
+
+  // Debounce SLA alert preference saves to Firestore (>= 1s, skipping no-op writes)
+  useEffect(() => {
+    if (!authReady || !currentUser) return;
+    const serialized = JSON.stringify(thresholds);
+    if (serialized === lastSyncedThresholdsRef.current) return;
+
+    const timer = window.setTimeout(() => {
+      lastSyncedThresholdsRef.current = serialized;
+      void saveAlertPreferences(currentUser, thresholds).catch(() => {
+        // Non-fatal fallback
+      });
+    }, 1000);
+
+    return () => window.clearTimeout(timer);
+  }, [authReady, currentUser, thresholds]);
 
   const handleSignIn = async () => {
     setAuthError(null);
@@ -254,6 +303,7 @@ export default function App() {
         }),
       });
       if (auth.currentUser) {
+        await syncDatasetSummaryToFirestore(auth.currentUser, meta);
         await fetchAccountDetails(auth.currentUser);
       }
     } catch {
@@ -270,6 +320,9 @@ export default function App() {
         headers: authHeaders,
       });
       if (auth.currentUser) {
+        if (clientKey) {
+          await deleteDatasetSummaryFromFirestore(auth.currentUser, clientKey);
+        }
         await fetchAccountDetails(auth.currentUser);
       }
     } catch {
@@ -453,16 +506,19 @@ export default function App() {
   const handleRemoveFile = async (kind: DatasetKind, id?: string) => {
     let remaining = true;
     if (kind === 'purchase_orders') {
+      const oldId = poFile?.id;
       setPoFile(null);
-      await deletePersistedDataset('purchase_orders');
+      await deletePersistedDataset('purchase_orders', oldId);
       remaining = Boolean(inventoryFile || shipmentFile || otherFiles.length > 0);
     } else if (kind === 'inventory') {
+      const oldId = inventoryFile?.id;
       setInventoryFile(null);
-      await deletePersistedDataset('inventory');
+      await deletePersistedDataset('inventory', oldId);
       remaining = Boolean(poFile || shipmentFile || otherFiles.length > 0);
     } else if (kind === 'shipments') {
+      const oldId = shipmentFile?.id;
       setShipmentFile(null);
-      await deletePersistedDataset('shipments');
+      await deletePersistedDataset('shipments', oldId);
       remaining = Boolean(poFile || inventoryFile || otherFiles.length > 0);
     } else if (id) {
       const next = otherFiles.filter((f) => f.id !== id);
@@ -490,15 +546,26 @@ export default function App() {
     else if (meta.kind === 'shipments') setShipmentFile(null);
     else setOtherFiles((prev) => prev.filter((f) => f.id !== meta.id));
 
-    await deletePersistedDataset(
-      meta.kind,
-      meta.kind === 'other' ? meta.id : undefined
-    );
+    await deletePersistedDataset(meta.kind, meta.id);
 
-    if (nextKind === 'purchase_orders') setPoFile(updatedMeta);
-    else if (nextKind === 'inventory') setInventoryFile(updatedMeta);
-    else if (nextKind === 'shipments') setShipmentFile(updatedMeta);
-    else setOtherFiles((prev) => [...prev, updatedMeta]);
+    if (nextKind === 'purchase_orders') {
+      if (poFile && poFile.id !== updatedMeta.id) {
+        await deletePersistedDataset('purchase_orders', poFile.id);
+      }
+      setPoFile(updatedMeta);
+    } else if (nextKind === 'inventory') {
+      if (inventoryFile && inventoryFile.id !== updatedMeta.id) {
+        await deletePersistedDataset('inventory', inventoryFile.id);
+      }
+      setInventoryFile(updatedMeta);
+    } else if (nextKind === 'shipments') {
+      if (shipmentFile && shipmentFile.id !== updatedMeta.id) {
+        await deletePersistedDataset('shipments', shipmentFile.id);
+      }
+      setShipmentFile(updatedMeta);
+    } else {
+      setOtherFiles((prev) => [...prev, updatedMeta]);
+    }
 
     await persistDataset(updatedMeta);
   };
@@ -527,7 +594,7 @@ export default function App() {
   const navItems: Array<{
     id: NavView;
     label: string;
-    icon: React.ComponentType<{ className?: string }>;
+    icon: ComponentType<{ className?: string }>;
     badge?: number;
     disabled?: boolean;
   }> = [

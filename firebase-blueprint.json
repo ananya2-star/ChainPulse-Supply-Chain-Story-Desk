@@ -1,0 +1,151 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile isolated to the authenticated owner.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the profile owner."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254,
+          "description": "Verified account email address."
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Display name shown in the account header and details modal."
+        },
+        "photoUrl": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "HTTPS avatar photo URL from Google profile."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the user profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the user profile was last updated."
+        }
+      },
+      "required": ["uid", "email", "displayName", "photoUrl", "createdAt", "updatedAt"]
+    },
+    "AlertPreference": {
+      "title": "AlertPreference",
+      "description": "Operational SLA alert thresholds saved per user across sessions and devices.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "minOtifPct": {
+          "type": "number",
+          "description": "Minimum acceptable OTIF percentage (0-100)."
+        },
+        "minOnTimePct": {
+          "type": "number",
+          "description": "Minimum acceptable On-Time percentage (0-100)."
+        },
+        "maxDefectPct": {
+          "type": "number",
+          "description": "Maximum acceptable Defect Rate percentage (0-100)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when preferences were initialized."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when preferences were last updated."
+        }
+      },
+      "required": ["ownerId", "minOtifPct", "minOnTimePct", "maxDefectPct", "createdAt", "updatedAt"]
+    },
+    "DatasetSummary": {
+      "title": "DatasetSummary",
+      "description": "Lightweight metadata index for supply chain datasets uploaded by an authenticated user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the dataset owner."
+        },
+        "clientKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Stable client dataset identifier."
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "enum": ["purchase_orders", "inventory", "shipments", "other"],
+          "description": "Supply chain dataset classification."
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "description": "Uploaded Excel or CSV file name."
+        },
+        "sheetName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Worksheet name within the workbook."
+        },
+        "rowCount": {
+          "type": "integer",
+          "description": "Number of parsed data rows."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when dataset summary was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when dataset summary was last updated."
+        }
+      },
+      "required": ["ownerId", "clientKey", "kind", "fileName", "sheetName", "rowCount", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-isolated user profile document storing verified identity metadata."
+    },
+    "/users/{userId}/preferences/{prefId}": {
+      "schema": { "$ref": "#/entities/AlertPreference" },
+      "description": "Owner-scoped operational SLA threshold preferences."
+    },
+    "/users/{userId}/datasets/{datasetId}": {
+      "schema": { "$ref": "#/entities/DatasetSummary" },
+      "description": "Owner-scoped catalog metadata for uploaded supply chain datasets."
+    }
+  }
+}
